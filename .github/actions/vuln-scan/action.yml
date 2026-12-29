@@ -1,0 +1,43 @@
+name: Vulnerability scan
+description: >-
+  Critical and high vulnerabilities in lockfiles and container images, in the run's summary. On a pull
+  request: only what it adds. Otherwise: everything. Fails only when something cannot be scanned.
+  Needs a checkout with fetch-depth 0, and a registry login for private images.
+inputs:
+  images:
+    description: "Extra images to scan outside pull requests, one per line"
+    required: false
+    default: ""
+  lockfiles:
+    description: "Set to false when the repo already checks its lockfiles"
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Install grype 0.124.0
+      shell: bash
+      run: |
+        t=grype_0.124.0_linux_amd64.tar.gz
+        curl -sSfL -o "$RUNNER_TEMP/$t" "https://github.com/anchore/grype/releases/download/v0.124.0/$t"
+        # The checksum is pinned here, not read from the same release it checks.
+        echo "eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe  $RUNNER_TEMP/$t" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/grype-bin"
+        tar -xzf "$RUNNER_TEMP/$t" -C "$RUNNER_TEMP/grype-bin" grype
+        echo "$RUNNER_TEMP/grype-bin" >>"$GITHUB_PATH"
+    - name: Scan
+      shell: bash
+      env:
+        BASE: ${{ github.event.pull_request.base.sha }}
+        IMAGES: ${{ inputs.images }}
+        SCAN_LOCKFILES: ${{ inputs.lockfiles }}
+      run: |
+        if [ -n "$BASE" ]; then
+          echo "### Vulnerabilities this pull request adds" >>"$GITHUB_STEP_SUMMARY"
+          args=(diff "$BASE")
+        else
+          echo "### Vulnerabilities on $GITHUB_REF_NAME" >>"$GITHUB_STEP_SUMMARY"
+          mapfile -t images < <(grep . <<<"$IMAGES" || true)
+          args=(report "${images[@]}")
+        fi
+        "$GITHUB_ACTION_PATH/scan.sh" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

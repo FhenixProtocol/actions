@@ -1,0 +1,30 @@
+name: Vulnerability scan test
+
+on:
+  pull_request:
+    paths:
+      - .github/actions/vuln-scan/**
+      - .github/workflows/vuln-scan-test.yml
+      - "**/*Dockerfile*"
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/vuln-scan
+      - name: Report mode, and a failed scan fails
+        shell: bash
+        run: |
+          .github/actions/vuln-scan/scan.sh report alpine:3
+          if .github/actions/vuln-scan/scan.sh report ghcr.io/fhenixprotocol/no-such-image:1; then
+            echo "a failed scan passed" >&2
+            exit 1
+          fi
