@@ -92,7 +92,9 @@ expect "an image that does not exist fails" 1 'no-such-image:1 \| scan failed' r
 with_stub grype 'exit 0' "an empty grype report fails" 1 'alpine:3\.10 \| scan failed' report
 # shellcheck disable=SC2016 # the stub expands it
 with_stub grype '[ "$1" = db ] || echo "{\"matches\": ["' "a truncated grype report fails" 1 'alpine:3\.10 \| scan failed' report
-with_stub sort 'cat >/dev/null; exit 1' "a failed write does not read as clean" 1 '!\| 0 \| 0 \|' report
+# Fails only the sort that writes a result file: the others write to a pipe.
+# shellcheck disable=SC2016 # the stub expands it
+with_stub sort '[ -p /dev/stdout ] && exec /usr/bin/sort "$@"; cat >/dev/null; exit 1' "a failed write does not read as clean" 1 'alpine:3\.10 \| scan failed' report
 # shellcheck disable=SC2016 # Dockerfile syntax
 printf 'ARG BASE=alpine:3.10\nFROM $BASE\n' >Dockerfile
 commit "a base from a build argument"
