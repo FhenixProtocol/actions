@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prints the critical and high vulnerabilities of a repo's dependencies and container images, as
 # Markdown. Run it from the repo's root.
-#   report [image]...   everything on the checked-out commit: dependencies (lockfiles, manifests and
+#   report [image]...   everything on the checked-out commit: dependencies (lockfiles and
 #                       workflow actions), the runtime base image of each Dockerfile, and the
 #                       given images
 #   diff <base commit>  only what the branch adds over the base commit

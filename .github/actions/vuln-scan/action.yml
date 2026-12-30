@@ -9,7 +9,7 @@ inputs:
     required: false
     default: ""
   lockfiles:
-    description: "Set to false when the repo already checks its dependencies: lockfiles, manifests and workflow actions"
+    description: "Set to false when the repo already checks its dependencies: lockfiles and workflow actions"
     required: false
     default: "true"
 runs:

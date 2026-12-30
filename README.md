@@ -4,7 +4,7 @@
 
 Lists critical and high vulnerabilities in a repo's dependencies and container images, in the run's summary.
 A pull request shows only what it adds; any other run shows everything. It fails only when a scan cannot run.
-Dependencies are lockfiles, manifests and the actions its workflows use.
+Dependencies are what its lockfiles pin and the actions its workflows use.
 
 Of a Dockerfile it scans only the runtime base image. One it cannot read for sure, such as one with a heredoc before a later `FROM`, fails the scan. Pass the published images in `images` to cover what
 the build adds. A repo's own grype and syft configs are ignored, so a pull request cannot hide a finding.
