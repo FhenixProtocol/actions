@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prints the critical and high vulnerabilities of a repo's locked dependencies and container images,
-# as Markdown.
+# as Markdown. Run it from the repo's root.
 #   report [image]...   everything on the checked-out commit: lockfiles, the runtime base image of
 #                       each Dockerfile, and the given images
 #   diff <base commit>  only what the branch adds over the base commit
@@ -12,32 +12,62 @@ set -euo pipefail
 PARALLEL_SCANS=4
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/vuln-scan.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-export tmp GRYPE_DB_AUTO_UPDATE=false # updated once below, not by every parallel scan
+# An explicit config, because both tools otherwise load one from the scanned repo: a pull request could
+# add a .grype.yaml that hides what it brings in.
+config=$tmp/config.yaml
+: >"$config"
+export tmp config GRYPE_DB_AUTO_UPDATE=false # updated once below, not by every parallel scan
+export SYFT_CHECK_FOR_APP_UPDATE=false SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES=true
 
-result_file() { echo "$tmp/$(tr -c 'a-zA-Z0-9\n' _ <<<"$1")"; }
-export -f result_file
+result_file() { echo "$tmp/$(sha256sum <<<"$1" | cut -d' ' -f1)"; }
+lockfiles_in() { git -C "$1" ls-files '*Cargo.lock' '*pnpm-lock.yaml' '*package-lock.json' '*yarn.lock'; }
 
-# scan <grype source>: "<severity> <id> <package> <fixed version or ->" per finding, into a file.
+# catalog <directory> <output>: its packages. Fails on a lockfile that yields none: syft skips one it
+# cannot parse without an error.
+catalog() {
+  local file lockfiles
+  syft scan "dir:$1" -c "$config" --exclude './**/node_modules/**' -o json >"$2" || return 1
+  jq -r '.artifacts[].locations[].path' "$2" | sort -u >"$2.paths" || return 1
+  lockfiles=$(lockfiles_in "$1") || return 1
+  while read -r file; do
+    if [ -n "$file" ] && ! grep -qxF "/$file" "$2.paths"; then
+      echo "no packages read from $file" >&2
+      return 1
+    fi
+  done <<<"$lockfiles"
+}
+
+# scan <source>, a dir:<path> or a registry:<image>: one "severity, id, package, fixed version or -,
+# lockfile or -" line per finding, tab-separated, into its result file. No file when the scan fails.
 scan() {
-  local out options=(--platform linux/amd64)
-  if [[ $1 == dir:* ]]; then options=(--exclude './**/node_modules/**'); fi
+  set -o pipefail
+  local out source=$1
   out=$(result_file "$1")
-  if ! grype "$1" "${options[@]}" -o json >"$out.json" 2>"$out.err"; then
+  if ! {
+    if [[ $1 == dir:* ]]; then
+      source=sbom:$out.sbom
+      catalog "${1#dir:}" "$out.sbom"
+    fi &&
+      grype "$source" -c "$config" --platform linux/amd64 -o json >"$out.json" &&
+      # -s and the length check: jq accepts empty input, which would read as no findings.
+      jq -rs --arg source "$1" 'if length == 1 then .[0].matches[] else error("no grype report") end
+        | select(.vulnerability.severity | IN("Critical", "High"))
+        | [.vulnerability.severity, .vulnerability.id, .artifact.name, (.vulnerability.fix.versions[0] // "-"),
+           (if $source | startswith("dir:") then .artifact.locations[0].path else "-" end)]
+        | map(gsub("[|<>`]"; "")) | @tsv' "$out.json" | sort -u >"$out.partial" &&
+      mv "$out.partial" "$out"
+  } 2>"$out.err"; then
     echo "cannot scan $1" >&2
     tail -3 "$out.err" >&2
     return 1
   fi
-  jq -r '.matches[] | select(.vulnerability.severity | IN("Critical", "High"))
-    | "\(.vulnerability.severity) \(.vulnerability.id) \(.artifact.name) \(.vulnerability.fix.versions[0] // "-")"' \
-    "$out.json" | sort -u >"$out"
-  rm "$out.json"
 }
-export -f scan
+export -f result_file lockfiles_in catalog scan
 
 # shellcheck disable=SC2016 # the child bash expands them
 scan_all() { printf '%s\n' "$@" | sort -u | xargs -P "$PARALLEL_SCANS" -I{} bash -c 'scan "$1" || touch "$tmp/failed"' _ {}; }
 found() { cat "$(result_file "$1")"; }
-count() { cut -d' ' -f2 | sort -u | grep -c . || true; }
+count_ids() { cut -f2 | sort -u | grep -c . || true; }
 
 # runtime_base <Dockerfile on stdin>: the image its last stage is built on, through stage names.
 runtime_base() {
@@ -47,12 +77,25 @@ runtime_base() {
          if (toupper($(i + 1)) == "AS") stage[$(i + 2)] = from
        } END { print from }'
 }
-is_scannable() { [[ -n $1 && $1 != scratch && $1 != *\$* ]]; }
+has_image() { [[ -n $1 && $1 != scratch ]]; }
+# A base named by a build argument has no known image. It is still passed to the scan, which fails on it.
+is_build_arg() { [[ $1 == *\$* ]]; }
 
-row() { # row <label> <grype source>
+row() { # row <number> <label> <source>
   local f
-  if ! f=$(found "$2" 2>/dev/null); then echo "| $1 | scan failed | | | |"; return; fi
-  echo "| $1 | $(grep '^Critical' <<<"$f" | count) | $(grep '^High' <<<"$f" | count) | $(grep -v ' -$' <<<"$f" | count) | $(grep '^Critical' <<<"$f" | grep -v ' -$' | cut -d' ' -f2,3 | sort -u | paste -sd ',' - || true) |"
+  if ! f=$(found "$3" 2>/dev/null); then echo "| $1 | $2 | scan failed | | |"; return; fi
+  echo "| $1 | $2 | $(grep '^Critical' <<<"$f" | count_ids) | $(grep '^High' <<<"$f" | count_ids) | $(awk -F'\t' '$4 != "-"' <<<"$f" | count_ids) |"
+}
+
+# findings <source>...: one line per vulnerability, with the lockfiles or the numbers of the rows it is in.
+findings() {
+  local i=0 source
+  for source in "$@"; do
+    i=$((i + 1))
+    found "$source" 2>/dev/null | awk -F'\t' -v OFS='\t' -v row="$i" '{ $5 = ($5 == "-") ? row : $5; print }' || true
+  done | awk -F'\t' '
+    { key = $1 " | " $2 " | " $3 " | " $4; where[key] = (key in where) ? where[key] ", " $5 : $5 }
+    END { for (key in where) print "| " key " | " where[key] " |" }' | sort
 }
 
 # added_row <label> <old source or empty> <new source>
@@ -63,48 +106,71 @@ added_row() {
     echo "| $1 | scan failed | |"
     return
   fi
-  added=$(comm -13 <(cut -d' ' -f2,3 <<<"$before" | sort -u) <(cut -d' ' -f2,3 <<<"$after" | sort -u) | paste -sd ',' -)
-  cleared=$(comm -23 <(cut -d' ' -f2,3 <<<"$before" | sort -u) <(cut -d' ' -f2,3 <<<"$after" | sort -u) | grep -c . || true)
+  before=$(cut -f2,3,5 <<<"$before" | sort -u)
+  after=$(cut -f2,3,5 <<<"$after" | sort -u)
+  added=$(comm -13 <(echo "$before") <(echo "$after") | tr '\t' ' ' | sed 's/ -$//' | paste -sd ',' -)
+  cleared=$(comm -23 <(echo "$before") <(echo "$after") | grep -c . || true)
   echo "| $1 | ${added:-none} | $cleared |"
 }
 
 report() {
-  local images=("$@") labels=() sources=() file base i
-  if [ "${SCAN_LOCKFILES:-true}" = true ]; then labels+=("Lockfiles"); sources+=("dir:."); fi
+  local images=("$@") labels=() sources=() files file base i list
+  if [ "$SCAN_LOCKFILES" = true ]; then
+    files=$(lockfiles_in .)
+    labels+=("Lockfiles$([ -n "$files" ] || echo ' (no Cargo, npm, pnpm or yarn lockfile here)')")
+    sources+=("dir:.")
+  fi
+  files=$(git ls-files '*Dockerfile*')
   while read -r file; do
+    [ -n "$file" ] || continue
     base=$(runtime_base <"$file")
-    if is_scannable "$base"; then labels+=("$file: $base"); sources+=("registry:$base"); fi
-  done < <(git ls-files '*Dockerfile*')
+    if has_image "$base"; then labels+=("$file: $base"); sources+=("registry:$base"); fi
+  done <<<"$files"
   for i in ${images[@]+"${images[@]}"}; do labels+=("$i"); sources+=("registry:$i"); done
   if [ ${#sources[@]} -eq 0 ]; then echo "Nothing to scan."; return; fi
   scan_all "${sources[@]}"
-  echo "| Scanned | Critical | High | With a fix | Critical with a fix |"
+  echo "| # | Scanned | Critical | High | With a fix |"
   echo "|---|---|---|---|---|"
-  for i in "${!sources[@]}"; do row "${labels[$i]}" "${sources[$i]}"; done
+  for i in "${!sources[@]}"; do row "$((i + 1))" "${labels[$i]}" "${sources[$i]}"; done
+  list=$(findings "${sources[@]}")
+  if [ -n "$list" ]; then
+    printf '\n<details><summary>Every vulnerability</summary>\n\n'
+    echo "| Severity | ID | Package | Fixed in | Found in |"
+    echo "|---|---|---|---|---|"
+    echo "$list"
+    printf '\n</details>\n'
+  fi
 }
 
 diff_from() {
-  local base=$1 file new old
+  local base=$1 files file new old
   echo "| Changed | New critical and high | Cleared |"
   echo "|---|---|---|"
-  if [ "${SCAN_LOCKFILES:-true}" = true ]; then
+  if [ "$SCAN_LOCKFILES" = true ]; then
     git worktree add -q --detach "$tmp/base" "$base"
     added_row "Lockfiles" "dir:$tmp/base" "dir:."
     git worktree remove --force "$tmp/base"
   fi
+  files=$(git diff --name-only --diff-filter=d "$base"...HEAD -- '*Dockerfile*')
   while read -r file; do
+    [ -n "$file" ] || continue
     new=$(runtime_base <"$file")
     old=$(git show "$base:$file" 2>/dev/null | runtime_base || true)
-    [ "$new" != "$old" ] && [ "$new" != scratch ] || continue
-    if ! is_scannable "$new"; then echo "| $file: \`$new\` | not scanned: the name holds a build argument | |"; continue; fi
-    is_scannable "$old" || old=""
+    has_image "$new" || continue
+    # The same build argument can still name another image: its default may have changed.
+    if [ "$new" = "$old" ] && ! is_build_arg "$new"; then continue; fi
+    if ! has_image "$old" || is_build_arg "$old"; then old=""; fi
     added_row "$file: ${old:-none} → $new" "${old:+registry:$old}" "registry:$new"
-  done < <(git diff --name-only --diff-filter=d "$base"...HEAD -- '*Dockerfile*')
+  done <<<"$files"
 }
 
 mode=${1:?usage: scan.sh report [image]... | diff <base commit>}
 shift
-grype db update >/dev/null
+case ${SCAN_LOCKFILES:=true} in
+  true | false) ;;
+  *) echo "scan.sh: SCAN_LOCKFILES must be true or false, not '$SCAN_LOCKFILES'" >&2; exit 2 ;;
+esac
+grype db update -c "$config" >/dev/null
 case $mode in
   report) report "$@" ;;
   diff) diff_from "${1:?usage: scan.sh diff <base commit>}" ;;

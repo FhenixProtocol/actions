@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Tests scan.sh on throwaway repos, with the real grype and syft. Usage: test.sh
+set -euo pipefail
+scan=$(cd "$(dirname "$0")" && pwd)/scan.sh
+work=$(mktemp -d "${TMPDIR:-/tmp}/vuln-scan-test.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+work=$(cd "$work" && pwd -P) # macOS: behind a symlink, syft walks out of the repo
+export TMPDIR=$work
+failures=0
+
+new_repo() { # new_repo <name>: an empty repo with one commit, as the current directory
+  mkdir "$work/$1" && cd "$work/$1"
+  git init -q
+  git config user.email test@example.com
+  git config user.name test
+  git commit -q --allow-empty -m base
+}
+commit() { git add -A && git commit -qm "$1"; }
+npm_lock() { # npm_lock [vulnerable]
+  local deps=""
+  if [ $# -gt 0 ]; then deps=',"node_modules/lodash":{"version":"4.17.4"}'; fi
+  echo "{\"name\":\"x\",\"version\":\"1.0.0\",\"lockfileVersion\":3,\"packages\":{\"\":{\"name\":\"x\",\"version\":\"1.0.0\"}$deps}}"
+}
+# expect <name> <exit code> <pattern the output has, or !pattern it must not have> <scan.sh argument>...
+expect() {
+  local name=$1 code=$2 pattern=$3 out rc=0 matched=0
+  shift 3
+  out=$("$scan" "$@" 2>&1) || rc=$?
+  grep -qE -- "${pattern#!}" <<<"$out" || matched=1
+  if [[ $pattern == !* ]]; then matched=$((1 - matched)); fi
+  if [ "$rc" -eq "$code" ] && [ "$matched" -eq 0 ]; then echo "ok: $name"; return; fi
+  echo "FAILED: $name: exit $rc, expected $code and '$pattern'" >&2
+  echo "$out" >&2
+  failures=$((failures + 1))
+}
+with_stub() { # with_stub <tool> <script body> <expect argument>...: runs expect with the tool replaced
+  local tool=$1 body=$2
+  shift 2
+  mkdir -p "$work/stub"
+  printf '#!/usr/bin/env bash\n%s\n' "$body" >"$work/stub/$tool"
+  chmod +x "$work/stub/$tool"
+  PATH="$work/stub:$PATH" expect "$@"
+  rm "$work/stub/$tool"
+}
+
+new_repo lockfile
+mkdir a b
+npm_lock vulnerable >a/package-lock.json
+npm_lock >b/package-lock.json
+commit "a is vulnerable"
+expect "a report names each vulnerability and its lockfile" 0 'GHSA-[^|]* \| lodash \| 4\.17\.[0-9]+ \| /a/package-lock.json' report
+npm_lock vulnerable >b/package-lock.json
+commit "so is b"
+expect "a diff shows a vulnerability another lockfile already has" 0 'lodash /b/package-lock.json' diff HEAD~1
+expect "a diff leaves out what the base has" 0 '!lodash /a/package-lock.json' diff HEAD~1
+printf 'ignore:\n  - package:\n      name: lodash\n' >.grype.yaml
+printf 'exclude: ["./**"]\n' >.syft.yaml
+commit "try to hide it"
+expect "the repo's own grype and syft configs are not used" 0 'lodash /b/package-lock.json' diff HEAD~2
+npm_lock >b/package-lock.json
+commit "fix b"
+expect "a diff counts what is cleared" 0 '\| Lockfiles \| none \| [1-9]' diff HEAD~1
+echo '<<<<<<< HEAD' >>b/package-lock.json
+commit "break b"
+expect "an unreadable lockfile fails" 1 'no packages read from b/package-lock.json' report
+
+new_repo dev-dependency
+cat >pnpm-lock.yaml <<'LOCK'
+lockfileVersion: '6.0'
+
+devDependencies:
+  lodash:
+    specifier: 4.17.4
+    version: 4.17.4
+
+packages:
+
+  /lodash@4.17.4:
+    resolution: {integrity: sha512-6X37Sq9KCpLSXEh8uM12AKYlviHPNNk4RxiGBn4cmKGJinbXBneWIV7iE/nXkM928O7ytHcHb6+X6Svl0f4hXg==}
+    dev: true
+LOCK
+commit "vulnerable dev dependency"
+expect "dev dependencies are scanned" 0 '\| lodash \|' report
+
+new_repo images
+export SCAN_LOCKFILES=false
+expect "a repo without Dockerfiles has nothing to scan" 0 'Nothing to scan' report
+printf 'FROM alpine:3.10 AS base\nFROM golang:1 AS build\nFROM base\n' >Dockerfile
+commit "an old base image"
+expect "the runtime base is found through stage names" 0 'Dockerfile: alpine:3\.10 \| [0-9]+ \| [0-9]+' report
+expect "an image that does not exist fails" 1 'no-such-image:1 \| scan failed' report ghcr.io/fhenixprotocol/no-such-image:1
+with_stub grype 'exit 0' "an empty grype report fails" 1 'alpine:3\.10 \| scan failed' report
+# shellcheck disable=SC2016 # the stub expands it
+with_stub grype '[ "$1" = db ] || echo "{\"matches\": ["' "a truncated grype report fails" 1 'alpine:3\.10 \| scan failed' report
+with_stub sort 'cat >/dev/null; exit 1' "a failed write does not read as clean" 1 '!\| 0 \| 0 \|' report
+# shellcheck disable=SC2016 # Dockerfile syntax
+printf 'ARG BASE=alpine:3.10\nFROM $BASE\n' >Dockerfile
+commit "a base from a build argument"
+expect "a base from a build argument fails in a report" 1 'BASE \| scan failed' report
+sed -i.bak 's/3\.10/3.11/' Dockerfile && rm Dockerfile.bak
+commit "another default"
+expect "a changed build argument default fails in a diff" 1 'BASE \| scan failed' diff HEAD~1
+expect "a missing base commit fails" 128 'atal' diff 1111111111111111111111111111111111111111
+SCAN_LOCKFILES=TRUE expect "a mistyped switch fails" 2 'must be true or false' report
+
+[ "$failures" -eq 0 ]

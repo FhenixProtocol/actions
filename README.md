@@ -5,20 +5,25 @@
 Lists critical and high vulnerabilities in a repo's lockfiles and container images, in the run's summary.
 A pull request shows only what it adds; any other run shows everything. It fails only when a scan cannot run.
 
+Of a Dockerfile it scans only the runtime base image. Pass the published images in `images` to cover what
+the build adds. A repo's own grype and syft configs are ignored, so a pull request cannot hide a finding.
+
 ```yaml
 on:
   schedule:
     - cron: "0 4 * * *"
   pull_request:
+permissions:
+  contents: read
 jobs:
   scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: FhenixProtocol/actions/.github/actions/vuln-scan@<commit>
 ```
 
-Inputs: `images` (extra images for scheduled runs, one per line) and `lockfiles` (`false` skips them).
+Inputs: `images` (extra images for runs outside pull requests, one per line) and `lockfiles` (`false` skips them).

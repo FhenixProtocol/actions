@@ -20,11 +20,4 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/vuln-scan
-      - name: Report mode, and a failed scan fails
-        shell: bash
-        run: |
-          .github/actions/vuln-scan/scan.sh report alpine:3
-          if .github/actions/vuln-scan/scan.sh report ghcr.io/fhenixprotocol/no-such-image:1; then
-            echo "a failed scan passed" >&2
-            exit 1
-          fi
+      - run: .github/actions/vuln-scan/test.sh
