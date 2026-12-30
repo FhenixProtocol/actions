@@ -82,7 +82,8 @@ runtime_base() {
     !started && (line ~ /escape/ || (line ~ /syntax/ && line !~ /^# *syntax *= *docker\/dockerfile(:[a-z0-9.-]+)? *$/)) { unread = 1 }
     line !~ /[!-~]/ || line ~ /^[^!-~]*#/ { next } # blank or a comment: a continued line goes on after it
     { started = 1 }
-    line ~ /^[^a-z0-9_]*from([^a-z0-9_]|$)/ && line !~ /^[ \t]*from[ \t]+[^ \t]+[ \t]+import([ \t]|$)/ {
+    # Not "from os import path", which no Dockerfile can mean as a FROM.
+    line ~ /^[^a-z0-9_]*from([^a-z0-9_]|$)/ && line !~ /^[ \t]*from[ \t]+[^- \t][^ \t]*[ \t]+import([ \t]|$)/ {
       if (continued || heredoc || line !~ /^[ \t]*from([ \t]+--[a-z]+=[a-z0-9_.\/:${}-]+)*[ \t]+[a-z0-9_.\/:@${}-]+([ \t]+as[ \t]+[a-z0-9_.-]+)?[ \t]*$/) unread = 1
       i = 2; while ($i ~ /^--/) i++
       from = (tolower($i) in stage) ? stage[tolower($i)] : $i

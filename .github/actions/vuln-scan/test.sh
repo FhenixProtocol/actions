@@ -121,6 +121,9 @@ mkdir moved && git mv Dockerfile moved/Dockerfile
 commit "move it"
 expect "a moved Dockerfile adds nothing" 0 '!alpine' diff HEAD~1
 git mv moved/Dockerfile Dockerfile
+printf 'FROM alpine:3.10 AS import\nFROM golang:1\nFROM --platform=linux/amd64 import\n' >Dockerfile
+commit "a stage named import"
+expect "a stage named import is found" 0 'Dockerfile: alpine:3\.10 \| [0-9]+' report
 # Each of these is, or could be, built on debian:10 while a simple reader sees alpine:3.10, or has no base.
 while IFS='|' read -r name dockerfile; do
   printf '%b' "$dockerfile" >Dockerfile
