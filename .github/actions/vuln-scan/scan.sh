@@ -77,7 +77,7 @@ runtime_base() {
   awk 'BEGIN { first = 0 }
        tolower($0) ~ /^#[ \t]*escape[ \t]*=/ { unread = 1 }
        heredocs { if (NF == 1 && $1 == delimiter[first]) { first++; heredocs-- } next }
-       continued && (NF == 0 || $1 ~ /^#/) { next }
+       continued && NF == 0 { next }
        $1 ~ /^#/ { next }
        {
          rest = $0
