@@ -71,45 +71,30 @@ found() { cat "$(result_file "$1")"; }
 count_ids() { cut -f2 | sort -u | grep -c . || true; }
 
 # runtime_base <Dockerfile on stdin>: the image its last stage is built on, through stage names.
-# This is no full Dockerfile parser, so it never guesses. It prints a name with a $, which no scan accepts,
-# for a file with no FROM or one it cannot parse, and when it cannot tell whether a FROM is a stage: one in a continued line or a
-# heredoc, or one after a << that it cannot place.
+# It does not parse Dockerfiles. It trusts only a plain FROM line that nothing before it can change the
+# meaning of, and for any other file prints a name with a $, which no scan accepts. So a heredoc is fine
+# in the last stage, but not before a FROM.
 runtime_base() {
-  awk 'function is_from(  i) { # by its syntax: "from os import path" in a heredoc is none
-         if (toupper($1) != "FROM") return 0
-         i = 2; while ($i ~ /^--/) i++
-         image = $i; name = (toupper($(i + 1)) == "AS") ? tolower($(i + 2)) : ""
-         return NF == i || (NF == i + 2 && name != "")
-       }
-       BEGIN { first = 0 }
-       NR == 1 { sub(/^\357\273\277/, "") } # a byte order mark
-       { sub(/\r$/, "") }
-       tolower($0) ~ /^#[ \t]*escape[ \t]*=/ { unread = 1 }
-       heredocs && !continued {
-         if (is_from()) unread = 1
-         line = $0; if (tabs[first]) sub(/^\t+/, "", line)
-         if (line == delimiter[first]) { first++; heredocs-- }
-         next
-       }
-       (continued && NF == 0) || $1 ~ /^#/ { next }
-       !continued && toupper($1) == "FROM" && (!is_from() || /\\[ \t]*$/) { unread = 1 }
-       is_from() {
-         if (continued || unplaced) unread = 1
-         from = (tolower(image) in stage) ? stage[tolower(image)] : image
-         if (name != "") stage[name] = from
-       }
-       {
-         for (i = 1; i <= NF; i++) {
-           if ($i ~ /^[0-9]*<<-?("[^"<]+"|\047[^\047<]+\047|[^"\047<]+)$/) {
-             word = $i; sub(/^[0-9]*<</, "", word)
-             tabs[first + heredocs] = sub(/^-/, "", word)
-             gsub(/["\047]/, "", word)
-             delimiter[first + heredocs++] = word
-           } else if ($i ~ /<</ && $i !~ /<<</) unplaced = 1
-         }
-         continued = /\\[ \t]*$/
-       }
-       END { print (unread || heredocs || from == "") ? "$unreadable-Dockerfile" : from }'
+  LC_ALL=C awk '
+    NR == 1 { sub(/^\357\273\277/, "") } # a byte order mark
+    { sub(/\r$/, ""); line = tolower($0) }
+    # Directives: another escape character, or a frontend with rules of its own.
+    !started && (line ~ /escape/ || (line ~ /syntax/ && line !~ /^# *syntax *= *docker\/dockerfile(:[a-z0-9.-]+)? *$/)) { unread = 1 }
+    line !~ /[!-~]/ || line ~ /^[^!-~]*#/ { next } # blank or a comment: a continued line goes on after it
+    { started = 1 }
+    line ~ /^[^a-z0-9_]*from([^a-z0-9_]|$)/ && line !~ /^[ \t]*from[ \t]+[^ \t]+[ \t]+import([ \t]|$)/ {
+      if (continued || heredoc || line !~ /^[ \t]*from([ \t]+--[a-z]+=[a-z0-9_.\/:${}-]+)*[ \t]+[a-z0-9_.\/:@${}-]+([ \t]+as[ \t]+[a-z0-9_.-]+)?[ \t]*$/) unread = 1
+      i = 2; while ($i ~ /^--/) i++
+      from = (tolower($i) in stage) ? stage[tolower($i)] : $i
+      if (NF > i) stage[tolower($NF)] = from
+    }
+    line ~ /^[^a-z0-9_]*(f|fr|fro)\\[^!-~]*$/ { unread = 1 } # FROM itself, split over two lines
+    {
+      continued = line ~ /\\[^!-~]*$/
+      gsub(/<<</, "", line) # a here-string
+      if (line ~ /<<|<\\[^!-~]*$/) heredoc = 1
+    }
+    END { print (unread || from == "") ? "$unreadable-Dockerfile" : from }'
 }
 has_image() { [[ $1 != scratch ]]; }
 # A base named by a build argument has no known image. It is still passed to the scan, which fails on it.

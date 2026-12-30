@@ -102,39 +102,44 @@ commit "a file name with table markup"
 expect "a file name cannot add table cells" 0 '^\|  none  0 /Dockerfile: none → alpine:3\.10 \| CVE-' diff HEAD~1
 git rm -rqf '| none | 0 |' && commit "without it"
 cat >Dockerfile <<'DOCKERFILE'
+# syntax=docker/dockerfile:1
 FROM golang:1 AS build
-RUN python3 <<ONE <<-"TWO" && \
+RUN { echo a; \
   # a comment does not end the line
-  echo done
-from os import path
-  ONE
-ONE
-	TWO
-RUN cat <<<word
-FROM alpine:3.10
-RUN echo a \
 
-  b
+  echo b; \
+}
+RUN cat <<<word
+FROM --platform=linux/amd64 alpine:3.10
+RUN python3 <<EOF
+from os import path
+EOF
 DOCKERFILE
-commit "heredocs and continued lines"
-expect "heredocs and continued lines are read" 0 'Dockerfile: alpine:3\.10 \| [0-9]+' report
+commit "continued lines and a heredoc"
+expect "continued lines, and a heredoc in the last stage, are read" 0 'Dockerfile: alpine:3\.10 \| [0-9]+' report
 mkdir moved && git mv Dockerfile moved/Dockerfile
 commit "move it"
 expect "a moved Dockerfile adds nothing" 0 '!alpine' diff HEAD~1
 git mv moved/Dockerfile Dockerfile
-# unreadable <name> <Dockerfile>: it must fail, not be read as the alpine it seems to end on.
-unreadable() {
-  printf '%b' "$2" >Dockerfile
-  commit "$1"
-  expect "unreadable: $1" 1 'unreadable-Dockerfile \| scan failed' report
-}
-unreadable "no FROM" 'RUN true\n'
-unreadable "a heredoc without an end" 'FROM alpine:3.10\nRUN cat <<EOF\nhi\n'
-unreadable "a FROM over two lines" 'FROM --platform=linux/amd64 \\\\\n  debian:10 AS alpine\nFROM alpine:3.10\n'
-unreadable "a FROM in a continued line" 'FROM debian:10\nRUN echo \\\\\nFROM alpine:3.10\n'
-unreadable "a FROM in a heredoc" 'FROM alpine:3.10\nRUN cat <<EOF\nFROM debian:10\nEOF\n'
-unreadable "a FROM after a quoted <<" 'FROM alpine:3.10\nENV A="<<EOF"\nFROM debian:10\nRUN echo \\\\\nEOF\n'
-unreadable "another escape character" '# escape=`\nFROM alpine:3.10\n'
+# Each of these is, or could be, built on debian:10 while a simple reader sees alpine:3.10, or has no base.
+while IFS='|' read -r name dockerfile; do
+  printf '%b' "$dockerfile" >Dockerfile
+  commit "$name"
+  expect "unreadable: $name" 1 'unreadable-Dockerfile \| scan failed' report
+done <<'UNREADABLE'
+no FROM|RUN true\n
+a FROM in a continued line|FROM debian:10\nRUN echo \\\nFROM alpine:3.10\n
+a FROM after a blank line in a continued line|FROM debian:10\nRUN echo \\\n\f\nFROM alpine:3.10\n
+a FROM over two lines|FROM alpine:3.10\nFROM \\\n debian:10\n
+a FROM split in the word|FROM alpine:3.10\nFR\\\nOM debian:10\n
+a FROM in a heredoc|FROM debian:10\nRUN cat <<E\\OF\nE\\OF\nFROM alpine:3.10\nEOF\n
+a FROM in a heredoc that starts over two lines|FROM debian:10\nRUN cat <\\\n<EOF\nFROM alpine:3.10\nEOF\n
+a FROM after a quoted heredoc mark|FROM alpine:3.10\nENV A="<<EOF"\nFROM debian:10\nRUN echo \\\nEOF\n
+a FROM after a no-break space|FROM alpine:3.10\n\0302\0240FROM debian:10\n
+a FROM before a form feed|FROM alpine:3.10\nFROM\fdebian:10\n
+another escape character|  #\fescape=`\nFROM debian:10\nRUN echo `\nFROM alpine:3.10\n
+another frontend|# syntax=example.com/frontend\nFROM alpine:3.10\n
+UNREADABLE
 printf 'FROM "alpine:3.10"\n' >Dockerfile
 commit "a quoted image"
 expect "a quoted image name does not end in success without a scan" 1 'scan failed' report
