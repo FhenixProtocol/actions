@@ -8,6 +8,7 @@
 # Exit 1 when something cannot be scanned: a failed scan must not read as a clean one.
 #
 # SCAN_LOCKFILES=false skips the dependencies, for a repo that already checks them.
+# FIXABLE_FILE=<path> makes a report also write its critical vulnerabilities that have a fix there, for slack.sh.
 set -euo pipefail
 
 PARALLEL_SCANS=4
@@ -155,11 +156,16 @@ report() {
     if has_image "$base"; then labels+=("$file: $base"); sources+=("registry:$base"); fi
   done <<<"$files"
   for i in ${images[@]+"${images[@]}"}; do labels+=("$i"); sources+=("registry:$i"); done
+  if [ -n "${FIXABLE_FILE:-}" ]; then : >"$FIXABLE_FILE"; fi
   if [ ${#sources[@]} -eq 0 ]; then echo "Nothing to scan."; return; fi
   scan_all "${sources[@]}"
   echo "| # | Scanned | Critical | High | With a fix |"
   echo "|---|---|---|---|---|"
   for i in "${!sources[@]}"; do row "$((i + 1))" "${labels[$i]}" "${sources[$i]}"; done
+  if [ -n "${FIXABLE_FILE:-}" ]; then
+    for i in "${sources[@]}"; do found "$i" 2>/dev/null || true; done |
+      awk -F'\t' '$1 == "Critical" && $4 != "-" { print $3 " " $2 }' | LC_ALL=C sort -u >"$FIXABLE_FILE"
+  fi
   list=$(findings "${sources[@]}")
   if [ -n "$list" ]; then
     printf '\n<details><summary>Every vulnerability</summary>\n\n'

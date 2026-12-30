@@ -25,6 +25,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: FhenixProtocol/actions/.github/actions/vuln-scan@<commit>
+        with:
+          slack-webhook: ${{ secrets.SLACK_SECURITY_WEBHOOK_URL }}
 ```
 
-Inputs: `images` (extra images for runs outside pull requests, one per line) and `lockfiles` (`false` skips the dependencies).
+Inputs: `images` (extra images for runs outside pull requests, one per line), `lockfiles` (`false` skips the dependencies)
+and `slack-webhook`. Outside pull requests Slack gets the critical vulnerabilities that have a fix and are new since
+the last alert, and hears when a scan fails. Without a webhook the results are only in the run's summary.

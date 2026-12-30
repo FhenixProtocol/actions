@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests scan.sh on throwaway repos, with the real grype and syft. Usage: test.sh
+# Tests scan.sh on throwaway repos with the real grype and syft, and slack.sh with a fake Slack. Usage: test.sh
 set -euo pipefail
 scan=$(cd "$(dirname "$0")" && pwd)/scan.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/vuln-scan-test.XXXXXX")
@@ -33,6 +33,11 @@ expect() {
   echo "$out" >&2
   failures=$((failures + 1))
 }
+check() { # check <name> <command>...: the command must succeed
+  local name=$1
+  shift
+  if "$@"; then echo "ok: $name"; else echo "FAILED: $name" >&2; failures=$((failures + 1)); fi
+}
 with_stub() { # with_stub <tool> <script body> <expect argument>...: runs expect with the tool replaced
   local tool=$1 body=$2
   shift 2
@@ -49,6 +54,9 @@ npm_lock vulnerable >a/package-lock.json
 npm_lock >b/package-lock.json
 commit "a is vulnerable"
 expect "a report names each vulnerability and its lockfile" 0 'GHSA-[^|]* \| lodash \| 4\.17\.[0-9]+ \| /a/package-lock.json' report
+fixable=$work/fixable
+FIXABLE_FILE=$fixable "$scan" report >/dev/null
+check "a report writes the criticals that have a fix, for Slack" grep -qE '^lodash GHSA-' "$fixable"
 npm_lock vulnerable >b/package-lock.json
 commit "so is b"
 expect "a diff shows a vulnerability another lockfile already has" 0 'lodash /b/package-lock.json' diff HEAD~1
@@ -166,5 +174,36 @@ commit "another default"
 expect "a changed build argument default fails in a diff" 1 'BASE \| scan failed' diff HEAD~1
 expect "a missing base commit fails" 1 'fetch-depth 0' diff 1111111111111111111111111111111111111111
 SCAN_LOCKFILES=TRUE expect "a mistyped switch fails" 2 'must be true or false' report
+
+# The fake Slack keeps the message it gets, and refuses it when the file "refuse" exists.
+mkdir "$work/slack" && cd "$work/slack"
+# shellcheck disable=SC2016 # the stub expands it
+printf '#!/usr/bin/env bash\n[ ! -e refuse ] && jq -r .text >sent\n' >curl
+chmod +x curl
+tell() { # tell <scan outcome> <fixable critical>...
+  rm -f sent
+  local outcome=$1
+  shift
+  printf '%s\n' "$@" | grep . | LC_ALL=C sort -u >now || true
+  PATH="$PWD:$PATH" SLACK_WEBHOOK=https://slack.invalid GITHUB_SERVER_URL=https://github.com \
+    GITHUB_REPOSITORY=org/repo GITHUB_RUN_ID=7 "$(dirname "$scan")/slack.sh" "$outcome" now alerted
+}
+tell success "a GHSA-1" "b GHSA-2"
+check "Slack gets the first criticals, with a link" grep -qF 'with a fix: 2. a GHSA-1, b GHSA-2. <https://github.com/org/repo/actions/runs/7|' sent
+tell success "a GHSA-1" "b GHSA-2"
+check "Slack is not told twice" test ! -e sent
+tell success "a GHSA-1" "b GHSA-2" "c GHSA-3"
+check "Slack gets only what is new" grep -qF 'with a fix: 1. c GHSA-3. ' sent
+touch refuse
+check "a refused alert fails" eval '! tell success "a GHSA-1" "b GHSA-2" "c GHSA-3" "d GHSA-4"'
+rm refuse
+tell success "a GHSA-1" "b GHSA-2" "c GHSA-3" "d GHSA-4"
+check "a refused alert is sent again" grep -qF 'with a fix: 1. d GHSA-4. ' sent
+tell failure
+check "Slack hears of a failed scan" grep -qF 'the vulnerability scan failed' sent
+tell success "a GHSA-1" "b GHSA-2" "c GHSA-3" "d GHSA-4"
+check "a failed scan forgets nothing" test ! -e sent
+tell success 1 2 3 4 5 6 7
+check "a long list is cut" grep -qF 'with a fix: 7. 1, 2, 3, 4, 5 and 2 more. ' sent
 
 [ "$failures" -eq 0 ]

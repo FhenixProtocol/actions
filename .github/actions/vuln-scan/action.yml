@@ -12,6 +12,10 @@ inputs:
     description: "Set to false when the repo already checks its dependencies: lockfiles and workflow actions"
     required: false
     default: "true"
+  slack-webhook:
+    description: "Slack incoming webhook. Outside pull requests it gets new critical vulnerabilities that have a fix, and failed scans"
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -29,9 +33,18 @@ runs:
         install grype 0.124.0 eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe
         install syft 1.58.0 8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8
         echo "$RUNNER_TEMP/vuln-scan-bin" >>"$GITHUB_PATH"
+    - name: Get what Slack was already told
+      if: ${{ !github.event.pull_request && inputs.slack-webhook != '' }}
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ${{ runner.temp }}/vuln-scan-alerted
+        key: vuln-scan-alerted-${{ github.workflow }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: vuln-scan-alerted-${{ github.workflow }}-
     - name: Scan
+      id: scan
       shell: bash
       env:
+        FIXABLE_FILE: ${{ runner.temp }}/vuln-scan-fixable
         BASE: ${{ github.event.pull_request.base.sha }}
         IMAGES: ${{ inputs.images }}
         SCAN_LOCKFILES: ${{ inputs.lockfiles }}
@@ -48,3 +61,18 @@ runs:
           args=(report "${images[@]}")
         fi
         "$GITHUB_ACTION_PATH/scan.sh" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+    - name: Tell Slack
+      if: ${{ !cancelled() && !github.event.pull_request }}
+      shell: bash
+      env:
+        SLACK_WEBHOOK: ${{ inputs.slack-webhook }}
+        OUTCOME: ${{ steps.scan.outcome }}
+      run: |
+        if [ -z "$SLACK_WEBHOOK" ]; then echo "::notice::No Slack alert: slack-webhook is empty"; exit; fi
+        "$GITHUB_ACTION_PATH/slack.sh" "$OUTCOME" "$RUNNER_TEMP/vuln-scan-fixable" "$RUNNER_TEMP/vuln-scan-alerted"
+    - name: Remember what Slack was told
+      if: ${{ !github.event.pull_request && inputs.slack-webhook != '' }}
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ${{ runner.temp }}/vuln-scan-alerted
+        key: vuln-scan-alerted-${{ github.workflow }}-${{ github.run_id }}-${{ github.run_attempt }}
