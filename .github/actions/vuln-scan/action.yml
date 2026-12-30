@@ -1,0 +1,79 @@
+name: Vulnerability scan
+description: >-
+  Critical and high vulnerabilities in dependencies and container images, in the run's summary. On a pull
+  request: only what it adds. Otherwise: everything. Fails only when something cannot be scanned
+  or Slack cannot be told.
+  Needs a checkout with fetch-depth 0, and a registry login for private images.
+inputs:
+  images:
+    description: "Extra images to scan outside pull requests, one per line"
+    required: false
+    default: ""
+  lockfiles:
+    description: "Set to false when the repo already checks its dependencies: lockfiles and workflow actions"
+    required: false
+    default: "true"
+  slack-webhook:
+    description: "Slack incoming webhook. Outside pull requests it gets new critical vulnerabilities that have a fix, and failed scans"
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Install grype 0.124.0 and syft 1.58.0
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/vuln-scan-bin"
+        # The checksums are pinned here, not read from the same releases they check.
+        install() { # install <tool> <version> <sha256>
+          local t=$1_$2_linux_amd64.tar.gz
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$t" "https://github.com/anchore/$1/releases/download/v$2/$t"
+          echo "$3  $RUNNER_TEMP/$t" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$t" -C "$RUNNER_TEMP/vuln-scan-bin" "$1"
+        }
+        install grype 0.124.0 eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe
+        install syft 1.58.0 8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8
+        echo "$RUNNER_TEMP/vuln-scan-bin" >>"$GITHUB_PATH"
+    - name: Get what Slack was already told
+      if: ${{ !github.event.pull_request && inputs.slack-webhook != '' }}
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ${{ runner.temp }}/vuln-scan-alerted
+        key: vuln-scan-alerted-${{ github.workflow }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: vuln-scan-alerted-${{ github.workflow }}-
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        FIXABLE_FILE: ${{ runner.temp }}/vuln-scan-fixable
+        BASE: ${{ github.event.pull_request.base.sha }}
+        IMAGES: ${{ inputs.images }}
+        SCAN_LOCKFILES: ${{ inputs.lockfiles }}
+      run: |
+        if [ -n "$BASE" ]; then
+          # The merge commit's own base: the event's can be older, and would blame the pull request for
+          # what landed in between.
+          if [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]; then BASE=$(git rev-parse HEAD^1); fi
+          echo "### Vulnerabilities this pull request adds" >>"$GITHUB_STEP_SUMMARY"
+          args=(diff "$BASE")
+        else
+          echo "### Vulnerabilities on $GITHUB_REF_NAME" >>"$GITHUB_STEP_SUMMARY"
+          mapfile -t images < <(grep . <<<"$IMAGES" || true)
+          args=(report "${images[@]}")
+        fi
+        "$GITHUB_ACTION_PATH/scan.sh" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+    - name: Tell Slack
+      if: ${{ always() && !github.event.pull_request }} # also after a timeout, which counts as cancelled
+      shell: bash
+      env:
+        SLACK_WEBHOOK: ${{ inputs.slack-webhook }}
+        OUTCOME: ${{ steps.scan.outcome }}
+      run: |
+        if [ -z "$SLACK_WEBHOOK" ]; then echo "::notice::No Slack alert: slack-webhook is empty"; exit; fi
+        "$GITHUB_ACTION_PATH/slack.sh" "$OUTCOME" "$RUNNER_TEMP/vuln-scan-fixable" "$RUNNER_TEMP/vuln-scan-alerted"
+    - name: Remember what Slack was told
+      if: ${{ !github.event.pull_request && inputs.slack-webhook != '' }}
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ${{ runner.temp }}/vuln-scan-alerted
+        key: vuln-scan-alerted-${{ github.workflow }}-${{ github.run_id }}-${{ github.run_attempt }}
