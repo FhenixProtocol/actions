@@ -79,8 +79,9 @@ runtime_base() {
     NR == 1 { sub(/^\357\273\277/, "") } # a byte order mark
     { sub(/\r$/, ""); line = tolower($0) }
     # Directives: another escape character, or a frontend with rules of its own.
-    !started && (line ~ /escape/ || (line ~ /syntax/ && line !~ /^# *syntax *= *docker\/dockerfile(:[a-z0-9.-]+)? *$/)) { unread = 1 }
-    line !~ /[!-~]/ || line ~ /^[^!-~]*#/ { next } # blank or a comment: a continued line goes on after it
+    !started && (line ~ /escape|^[ \t]*\/\// || (line ~ /syntax/ && line !~ /^# *syntax *= *docker\/dockerfile(:[a-z0-9.-]+)? *$/)) { unread = 1 }
+    line ~ /^[ \t]*[^ \t!-~]/ { unread = 1 } # Docker may or may not take it for a space
+    line ~ /^[ \t]*(#|$)/ { next } # blank or a comment: a continued line goes on after it
     { started = 1 }
     # Not "from os import path", which no Dockerfile can mean as a FROM.
     line ~ /^[^a-z0-9_]*from([^a-z0-9_]|$)/ && line !~ /^[ \t]*from[ \t]+[^- \t][^ \t]*[ \t]+import([ \t]|$)/ {

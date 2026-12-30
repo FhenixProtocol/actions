@@ -139,8 +139,10 @@ a FROM in a heredoc|FROM debian:10\nRUN cat <<E\\OF\nE\\OF\nFROM alpine:3.10\nEO
 a FROM in a heredoc that starts over two lines|FROM debian:10\nRUN cat <\\\n<EOF\nFROM alpine:3.10\nEOF\n
 a FROM after a quoted heredoc mark|FROM alpine:3.10\nENV A="<<EOF"\nFROM debian:10\nRUN echo \\\nEOF\n
 a FROM after a no-break space|FROM alpine:3.10\n\0302\0240FROM debian:10\n
+a FROM in a heredoc opened after what looks like a comment|FROM debian:10\nRUN true \\\n\0303\0251# <<EOF\nx\nFROM alpine:3.10\nEOF\n
 a FROM before a form feed|FROM alpine:3.10\nFROM\fdebian:10\n
 another escape character|  #\fescape=`\nFROM debian:10\nRUN echo `\nFROM alpine:3.10\n
+another frontend in a second // directive|// check=skip=all\n// syntax=example.com/frontend\nFROM alpine:3.10\n
 another frontend|# syntax=example.com/frontend\nFROM alpine:3.10\n
 UNREADABLE
 printf 'FROM "alpine:3.10"\n' >Dockerfile
