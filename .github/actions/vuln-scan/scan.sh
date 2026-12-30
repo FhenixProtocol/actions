@@ -75,6 +75,7 @@ count_ids() { cut -f2 | sort -u | grep -c . || true; }
 # which no scan accepts.
 runtime_base() {
   awk 'BEGIN { first = 0 }
+       NR == 1 { sub(/^\357\273\277/, "") } # a byte order mark
        tolower($0) ~ /^#[ \t]*escape[ \t]*=/ { unread = 1 }
        heredocs { if (NF == 1 && $1 == delimiter[first]) { first++; heredocs-- } next }
        continued && NF == 0 { next }
@@ -90,13 +91,13 @@ runtime_base() {
        }
        !continued && toupper($1) == "FROM" {
          i = 2; while ($i ~ /^--/) i++
-         from = ($i in stage) ? stage[$i] : $i
-         if (toupper($(i + 1)) == "AS") stage[$(i + 2)] = from
+         from = (tolower($i) in stage) ? stage[tolower($i)] : $i
+         if (toupper($(i + 1)) == "AS") stage[tolower($(i + 2))] = from
        }
        { continued = /\\[ \t\r]*$/ }
-       END { print (unread || heredocs) ? "$unreadable-Dockerfile" : from }'
+       END { print (unread || heredocs || from == "") ? "$unreadable-Dockerfile" : from }'
 }
-has_image() { [[ -n $1 && $1 != scratch ]]; }
+has_image() { [[ $1 != scratch ]]; }
 # A base named by a build argument has no known image. It is still passed to the scan, which fails on it.
 is_build_arg() { [[ $1 == *\$* ]]; }
 
@@ -146,7 +147,7 @@ report() {
     labels+=("Dependencies$([ -n "$files" ] || echo ' (no Cargo, npm, pnpm or yarn lockfile here)')")
     sources+=("dir:.")
   fi
-  files=$(git ls-files '*Dockerfile*')
+  files=$(git ls-files '*Dockerfile*' ':!*.dockerignore')
   while read -r file; do
     [ -n "$file" ] || continue
     base=$(runtime_base <"$file")
@@ -178,7 +179,7 @@ diff_from() {
     added_row "Dependencies" "dir:$tmp/base" "dir:."
     git worktree remove --force "$tmp/base"
   fi
-  files=$(git diff -M --name-only --diff-filter=d "$base"...HEAD -- '*Dockerfile*')
+  files=$(git diff -M --name-only --diff-filter=d "$base"...HEAD -- '*Dockerfile*' ':!*.dockerignore')
   while read -r file; do
     [ -n "$file" ] || continue
     new=$(runtime_base <"$file")

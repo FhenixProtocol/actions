@@ -89,9 +89,10 @@ expect "dev dependencies are scanned" 0 '\| lodash \|' report
 new_repo images
 export SCAN_LOCKFILES=false
 expect "a repo without Dockerfiles has nothing to scan" 0 'Nothing to scan' report
-printf 'FROM alpine:3.10 AS base\nFROM golang:1 AS build\nFROM base\n' >Dockerfile
+printf '\357\273\277FROM alpine:3.10 AS Base\nFROM golang:1 AS build\nFROM base\n' >Dockerfile
+echo node_modules >Dockerfile.dockerignore
 commit "an old base image"
-expect "the runtime base is found through stage names" 0 'Dockerfile: alpine:3\.10 \| [0-9]+ \| [0-9]+' report
+expect "the runtime base is found through stage names, in any case and after a byte order mark" 0 'Dockerfile: alpine:3\.10 \| [0-9]+ \| [0-9]+' report
 mkdir '| none | 0 |'
 echo 'FROM alpine:3.10' >'| none | 0 |/Dockerfile'
 commit "a file name with table markup"
@@ -118,6 +119,9 @@ git mv moved/Dockerfile Dockerfile
 printf 'FROM alpine:3.10\nRUN cat <<EOF\nFROM scratch\n' >Dockerfile
 commit "a heredoc without an end"
 expect "a Dockerfile that cannot be read fails" 1 'unreadable-Dockerfile \| scan failed' report
+echo 'RUN true' >Dockerfile
+commit "no FROM"
+expect "a Dockerfile without a FROM fails" 1 'unreadable-Dockerfile \| scan failed' report
 printf 'FROM "alpine:3.10"\n' >Dockerfile
 commit "a quoted image"
 expect "a quoted image name does not end in success without a scan" 1 'scan failed' report
