@@ -66,17 +66,35 @@ scan() {
 export -f result_file lockfiles_in catalog scan
 
 # shellcheck disable=SC2016 # the child bash expands them
-scan_all() { printf '%s\n' "$@" | sort -u | xargs -P "$PARALLEL_SCANS" -I{} bash -c 'scan "$1" || touch "$tmp/failed"' _ {}; }
+scan_all() { printf '%s\0' "$@" | sort -zu | xargs -0 -P "$PARALLEL_SCANS" -I{} bash -c 'scan "$1" || touch "$tmp/failed"' _ {}; }
 found() { cat "$(result_file "$1")"; }
 count_ids() { cut -f2 | sort -u | grep -c . || true; }
 
-# runtime_base <Dockerfile on stdin>: the image its last stage is built on, through stage names.
+# runtime_base <Dockerfile on stdin>: the image its last stage is built on, through stage names. A FROM in
+# a continued line or a heredoc is not a stage. For a file this cannot read it prints a name with a $,
+# which no scan accepts.
 runtime_base() {
-  awk 'toupper($1) == "FROM" {
+  awk 'BEGIN { first = 0 }
+       tolower($0) ~ /^#[ \t]*escape[ \t]*=/ { unread = 1 }
+       heredocs { if (NF == 1 && $1 == delimiter[first]) { first++; heredocs-- } next }
+       continued && (NF == 0 || $1 ~ /^#/) { next }
+       $1 ~ /^#/ { next }
+       {
+         rest = $0
+         while (match(rest, /(^|[^<])<<-?["\047]?[A-Za-z_][A-Za-z_0-9]*/)) {
+           word = substr(rest, RSTART, RLENGTH)
+           sub(/^.*<<-?["\047]?/, "", word)
+           delimiter[first + heredocs++] = word
+           rest = substr(rest, RSTART + RLENGTH)
+         }
+       }
+       !continued && toupper($1) == "FROM" {
          i = 2; while ($i ~ /^--/) i++
          from = ($i in stage) ? stage[$i] : $i
          if (toupper($(i + 1)) == "AS") stage[$(i + 2)] = from
-       } END { print from }'
+       }
+       { continued = /\\[ \t\r]*$/ }
+       END { print (unread || heredocs) ? "$unreadable-Dockerfile" : from }'
 }
 has_image() { [[ -n $1 && $1 != scratch ]]; }
 # A base named by a build argument has no known image. It is still passed to the scan, which fails on it.
@@ -103,7 +121,8 @@ findings() {
     END { for (key in where) print "| " key " | " where[key] " |" }' | sort
 }
 
-# added_row <label> <old source or empty> <new source>
+# added_row <label> <old source or empty> <new source>. A file's old name counts as its new one: moving a
+# lockfile adds nothing.
 added_row() {
   local before="" after added cleared label
   label=$(cell "$1")
@@ -112,7 +131,8 @@ added_row() {
     echo "| $label | scan failed | |"
     return
   fi
-  before=$(cut -f2,3,5 <<<"$before" | sort -u)
+  before=$(awk -F'\t' -v OFS='\t' 'NR == FNR { new["/" $1] = "/" $2; next } $5 in new { $5 = new[$5] } { print }' \
+    <(echo "$renames") <(echo "$before") | cut -f2,3,5 | sort -u)
   after=$(cut -f2,3,5 <<<"$after" | sort -u)
   added=$(comm -13 <(echo "$before") <(echo "$after") | tr '\t' ' ' | sed 's/ -$//' | paste -sd ',' -)
   cleared=$(comm -23 <(echo "$before") <(echo "$after") | grep -c . || true)
@@ -149,7 +169,8 @@ report() {
 }
 
 diff_from() {
-  local base=$1 files file new old
+  local base=$1 files file old_file new old renames
+  renames=$(git diff -M --name-status --diff-filter=R "$base"...HEAD | cut -f2,3)
   echo "| Changed | New critical and high | Cleared |"
   echo "|---|---|---|"
   if [ "$SCAN_LOCKFILES" = true ]; then
@@ -157,11 +178,12 @@ diff_from() {
     added_row "Dependencies" "dir:$tmp/base" "dir:."
     git worktree remove --force "$tmp/base"
   fi
-  files=$(git diff --name-only --diff-filter=d "$base"...HEAD -- '*Dockerfile*')
+  files=$(git diff -M --name-only --diff-filter=d "$base"...HEAD -- '*Dockerfile*')
   while read -r file; do
     [ -n "$file" ] || continue
     new=$(runtime_base <"$file")
-    old=$(git show "$base:$file" 2>/dev/null | runtime_base || true)
+    old_file=$(awk -F'\t' -v file="$file" '$2 == file { print $1 }' <<<"$renames")
+    old=$(git show "$base:${old_file:-$file}" 2>/dev/null | runtime_base || true)
     has_image "$new" || continue
     # The same build argument can still name another image: its default may have changed.
     if [ "$new" = "$old" ] && ! is_build_arg "$new"; then continue; fi

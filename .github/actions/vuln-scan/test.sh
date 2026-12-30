@@ -57,9 +57,13 @@ printf 'ignore:\n  - package:\n      name: lodash\n' >.grype.yaml
 printf 'exclude: ["./**"]\n' >.syft.yaml
 commit "try to hide it"
 expect "the repo's own grype and syft configs are not used" 0 'lodash /b/package-lock.json' diff HEAD~2
+git mv b c
+commit "move b"
+expect "a moved lockfile adds nothing" 0 '\| Dependencies \| none \| 0' diff HEAD~1
+git mv c b
 npm_lock >b/package-lock.json
 commit "fix b"
-expect "a diff counts what is cleared" 0 '\| Dependencies \| none \| [1-9]' diff HEAD~1
+expect "a diff counts what is cleared" 0 '\| Dependencies \| none \| [1-9]' diff HEAD~2
 echo '<<<<<<< HEAD' >>b/package-lock.json
 commit "break b"
 expect "an unreadable lockfile fails" 1 'no packages read from b/package-lock.json' report
@@ -93,6 +97,32 @@ echo 'FROM alpine:3.10' >'| none | 0 |/Dockerfile'
 commit "a file name with table markup"
 expect "a file name cannot add table cells" 0 '^\|  none  0 /Dockerfile: none → alpine:3\.10 \| CVE-' diff HEAD~1
 git rm -rqf '| none | 0 |' && commit "without it"
+cat >Dockerfile <<'DOCKERFILE'
+FROM alpine:3.10
+RUN echo \
+# a comment does not end the line
+FROM scratch
+RUN python3 <<ONE <<-"TWO"
+from os import path
+ONE
+	FROM scratch
+	TWO
+RUN cat <<<word
+DOCKERFILE
+commit "FROM lines that are no stages"
+expect "a FROM in a continued line or a heredoc is no stage" 0 'Dockerfile: alpine:3\.10 \| [0-9]+' report
+mkdir moved && git mv Dockerfile moved/Dockerfile
+commit "move it"
+expect "a moved Dockerfile adds nothing" 0 '!alpine' diff HEAD~1
+git mv moved/Dockerfile Dockerfile
+printf 'FROM alpine:3.10\nRUN cat <<EOF\nFROM scratch\n' >Dockerfile
+commit "a heredoc without an end"
+expect "a Dockerfile that cannot be read fails" 1 'unreadable-Dockerfile \| scan failed' report
+printf 'FROM "alpine:3.10"\n' >Dockerfile
+commit "a quoted image"
+expect "a quoted image name does not end in success without a scan" 1 'scan failed' report
+echo 'FROM alpine:3.10' >Dockerfile
+commit "a plain base"
 expect "an image that does not exist fails" 1 'no-such-image:1 \| scan failed' report ghcr.io/fhenixprotocol/no-such-image:1
 with_stub grype 'exit 0' "an empty grype report fails" 1 'alpine:3\.10 \| scan failed' report
 # shellcheck disable=SC2016 # the stub expands it
