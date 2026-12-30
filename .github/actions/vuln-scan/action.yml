@@ -1,7 +1,8 @@
 name: Vulnerability scan
 description: >-
   Critical and high vulnerabilities in dependencies and container images, in the run's summary. On a pull
-  request: only what it adds. Otherwise: everything. Fails only when something cannot be scanned.
+  request: only what it adds. Otherwise: everything. Fails only when something cannot be scanned
+  or Slack cannot be told.
   Needs a checkout with fetch-depth 0, and a registry login for private images.
 inputs:
   images:
@@ -62,7 +63,7 @@ runs:
         fi
         "$GITHUB_ACTION_PATH/scan.sh" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
     - name: Tell Slack
-      if: ${{ !cancelled() && !github.event.pull_request }}
+      if: ${{ always() && !github.event.pull_request }} # also after a timeout, which counts as cancelled
       shell: bash
       env:
         SLACK_WEBHOOK: ${{ inputs.slack-webhook }}
