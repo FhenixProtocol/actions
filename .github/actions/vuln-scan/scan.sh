@@ -70,31 +70,45 @@ scan_all() { printf '%s\0' "$@" | sort -zu | xargs -0 -P "$PARALLEL_SCANS" -I{} 
 found() { cat "$(result_file "$1")"; }
 count_ids() { cut -f2 | sort -u | grep -c . || true; }
 
-# runtime_base <Dockerfile on stdin>: the image its last stage is built on, through stage names. A FROM in
-# a continued line or a heredoc is not a stage. For a file this cannot read it prints a name with a $,
-# which no scan accepts.
+# runtime_base <Dockerfile on stdin>: the image its last stage is built on, through stage names.
+# This is no full Dockerfile parser, so it never guesses. It prints a name with a $, which no scan accepts,
+# for a file with no FROM or one it cannot parse, and when it cannot tell whether a FROM is a stage: one in a continued line or a
+# heredoc, or one after a << that it cannot place.
 runtime_base() {
-  awk 'BEGIN { first = 0 }
-       NR == 1 { sub(/^\357\273\277/, "") } # a byte order mark
-       tolower($0) ~ /^#[ \t]*escape[ \t]*=/ { unread = 1 }
-       heredocs { if (NF == 1 && $1 == delimiter[first]) { first++; heredocs-- } next }
-       continued && NF == 0 { next }
-       $1 ~ /^#/ { next }
-       {
-         rest = $0
-         while (match(rest, /(^|[^<])<<-?["\047]?[A-Za-z_][A-Za-z_0-9]*/)) {
-           word = substr(rest, RSTART, RLENGTH)
-           sub(/^.*<<-?["\047]?/, "", word)
-           delimiter[first + heredocs++] = word
-           rest = substr(rest, RSTART + RLENGTH)
-         }
-       }
-       !continued && toupper($1) == "FROM" {
+  awk 'function is_from(  i) { # by its syntax: "from os import path" in a heredoc is none
+         if (toupper($1) != "FROM") return 0
          i = 2; while ($i ~ /^--/) i++
-         from = (tolower($i) in stage) ? stage[tolower($i)] : $i
-         if (toupper($(i + 1)) == "AS") stage[tolower($(i + 2))] = from
+         image = $i; name = (toupper($(i + 1)) == "AS") ? tolower($(i + 2)) : ""
+         return NF == i || (NF == i + 2 && name != "")
        }
-       { continued = /\\[ \t\r]*$/ }
+       BEGIN { first = 0 }
+       NR == 1 { sub(/^\357\273\277/, "") } # a byte order mark
+       { sub(/\r$/, "") }
+       tolower($0) ~ /^#[ \t]*escape[ \t]*=/ { unread = 1 }
+       heredocs && !continued {
+         if (is_from()) unread = 1
+         line = $0; if (tabs[first]) sub(/^\t+/, "", line)
+         if (line == delimiter[first]) { first++; heredocs-- }
+         next
+       }
+       (continued && NF == 0) || $1 ~ /^#/ { next }
+       !continued && toupper($1) == "FROM" && (!is_from() || /\\[ \t]*$/) { unread = 1 }
+       is_from() {
+         if (continued || unplaced) unread = 1
+         from = (tolower(image) in stage) ? stage[tolower(image)] : image
+         if (name != "") stage[name] = from
+       }
+       {
+         for (i = 1; i <= NF; i++) {
+           if ($i ~ /^[0-9]*<<-?("[^"<]+"|\047[^\047<]+\047|[^"\047<]+)$/) {
+             word = $i; sub(/^[0-9]*<</, "", word)
+             tabs[first + heredocs] = sub(/^-/, "", word)
+             gsub(/["\047]/, "", word)
+             delimiter[first + heredocs++] = word
+           } else if ($i ~ /<</ && $i !~ /<<</) unplaced = 1
+         }
+         continued = /\\[ \t]*$/
+       }
        END { print (unread || heredocs || from == "") ? "$unreadable-Dockerfile" : from }'
 }
 has_image() { [[ $1 != scratch ]]; }
@@ -170,8 +184,10 @@ report() {
 }
 
 diff_from() {
-  local base=$1 files file old_file new old renames
-  renames=$(git diff -M --name-status --diff-filter=R "$base"...HEAD | cut -f2,3)
+  local base files file old_file new old renames
+  # What the base branch got after the fork is not the branch's doing.
+  base=$(git merge-base "$1" HEAD) || { echo "no common commit with $1: check out with fetch-depth 0" >&2; return 1; }
+  renames=$(git diff -M --name-status --diff-filter=R "$base" HEAD | cut -f2,3)
   echo "| Changed | New critical and high | Cleared |"
   echo "|---|---|---|"
   if [ "$SCAN_LOCKFILES" = true ]; then
@@ -179,7 +195,7 @@ diff_from() {
     added_row "Dependencies" "dir:$tmp/base" "dir:."
     git worktree remove --force "$tmp/base"
   fi
-  files=$(git diff -M --name-only --diff-filter=d "$base"...HEAD -- '*Dockerfile*' ':!*.dockerignore')
+  files=$(git diff -M --name-only --diff-filter=d "$base" HEAD -- '*Dockerfile*' ':!*.dockerignore')
   while read -r file; do
     [ -n "$file" ] || continue
     new=$(runtime_base <"$file")

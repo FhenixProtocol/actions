@@ -64,6 +64,9 @@ git mv c b
 npm_lock >b/package-lock.json
 commit "fix b"
 expect "a diff counts what is cleared" 0 '\| Dependencies \| none \| [1-9]' diff HEAD~2
+git checkout -qb behind HEAD~1
+expect "a diff leaves out what the base got since" 0 '\| Dependencies \| none \| 0' diff '@{-1}'
+git checkout -q '@{-1}'
 echo '<<<<<<< HEAD' >>b/package-lock.json
 commit "break b"
 expect "an unreadable lockfile fails" 1 'no packages read from b/package-lock.json' report
@@ -99,29 +102,39 @@ commit "a file name with table markup"
 expect "a file name cannot add table cells" 0 '^\|  none  0 /Dockerfile: none → alpine:3\.10 \| CVE-' diff HEAD~1
 git rm -rqf '| none | 0 |' && commit "without it"
 cat >Dockerfile <<'DOCKERFILE'
-FROM alpine:3.10
-RUN echo \
-# a comment does not end the line
-FROM scratch
-RUN python3 <<ONE <<-"TWO"
+FROM golang:1 AS build
+RUN python3 <<ONE <<-"TWO" && \
+  # a comment does not end the line
+  echo done
 from os import path
+  ONE
 ONE
-	FROM scratch
 	TWO
 RUN cat <<<word
+FROM alpine:3.10
+RUN echo a \
+
+  b
 DOCKERFILE
-commit "FROM lines that are no stages"
-expect "a FROM in a continued line or a heredoc is no stage" 0 'Dockerfile: alpine:3\.10 \| [0-9]+' report
+commit "heredocs and continued lines"
+expect "heredocs and continued lines are read" 0 'Dockerfile: alpine:3\.10 \| [0-9]+' report
 mkdir moved && git mv Dockerfile moved/Dockerfile
 commit "move it"
 expect "a moved Dockerfile adds nothing" 0 '!alpine' diff HEAD~1
 git mv moved/Dockerfile Dockerfile
-printf 'FROM alpine:3.10\nRUN cat <<EOF\nFROM scratch\n' >Dockerfile
-commit "a heredoc without an end"
-expect "a Dockerfile that cannot be read fails" 1 'unreadable-Dockerfile \| scan failed' report
-echo 'RUN true' >Dockerfile
-commit "no FROM"
-expect "a Dockerfile without a FROM fails" 1 'unreadable-Dockerfile \| scan failed' report
+# unreadable <name> <Dockerfile>: it must fail, not be read as the alpine it seems to end on.
+unreadable() {
+  printf '%b' "$2" >Dockerfile
+  commit "$1"
+  expect "unreadable: $1" 1 'unreadable-Dockerfile \| scan failed' report
+}
+unreadable "no FROM" 'RUN true\n'
+unreadable "a heredoc without an end" 'FROM alpine:3.10\nRUN cat <<EOF\nhi\n'
+unreadable "a FROM over two lines" 'FROM --platform=linux/amd64 \\\\\n  debian:10 AS alpine\nFROM alpine:3.10\n'
+unreadable "a FROM in a continued line" 'FROM debian:10\nRUN echo \\\\\nFROM alpine:3.10\n'
+unreadable "a FROM in a heredoc" 'FROM alpine:3.10\nRUN cat <<EOF\nFROM debian:10\nEOF\n'
+unreadable "a FROM after a quoted <<" 'FROM alpine:3.10\nENV A="<<EOF"\nFROM debian:10\nRUN echo \\\\\nEOF\n'
+unreadable "another escape character" '# escape=`\nFROM alpine:3.10\n'
 printf 'FROM "alpine:3.10"\n' >Dockerfile
 commit "a quoted image"
 expect "a quoted image name does not end in success without a scan" 1 'scan failed' report
@@ -141,7 +154,7 @@ expect "a base from a build argument fails in a report" 1 'BASE \| scan failed' 
 sed -i.bak 's/3\.10/3.11/' Dockerfile && rm Dockerfile.bak
 commit "another default"
 expect "a changed build argument default fails in a diff" 1 'BASE \| scan failed' diff HEAD~1
-expect "a missing base commit fails" 128 'atal' diff 1111111111111111111111111111111111111111
+expect "a missing base commit fails" 1 'fetch-depth 0' diff 1111111111111111111111111111111111111111
 SCAN_LOCKFILES=TRUE expect "a mistyped switch fails" 2 'must be true or false' report
 
 [ "$failures" -eq 0 ]
