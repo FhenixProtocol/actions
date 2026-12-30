@@ -2,8 +2,9 @@
 
 ## vuln-scan
 
-Lists critical and high vulnerabilities in a repo's lockfiles and container images, in the run's summary.
+Lists critical and high vulnerabilities in a repo's dependencies and container images, in the run's summary.
 A pull request shows only what it adds; any other run shows everything. It fails only when a scan cannot run.
+Dependencies are lockfiles, manifests and the actions its workflows use.
 
 Of a Dockerfile it scans only the runtime base image. Pass the published images in `images` to cover what
 the build adds. A repo's own grype and syft configs are ignored, so a pull request cannot hide a finding.
@@ -26,4 +27,4 @@ jobs:
       - uses: FhenixProtocol/actions/.github/actions/vuln-scan@<commit>
 ```
 
-Inputs: `images` (extra images for runs outside pull requests, one per line) and `lockfiles` (`false` skips them).
+Inputs: `images` (extra images for runs outside pull requests, one per line) and `lockfiles` (`false` skips the dependencies).

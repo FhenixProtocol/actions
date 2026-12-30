@@ -59,7 +59,7 @@ commit "try to hide it"
 expect "the repo's own grype and syft configs are not used" 0 'lodash /b/package-lock.json' diff HEAD~2
 npm_lock >b/package-lock.json
 commit "fix b"
-expect "a diff counts what is cleared" 0 '\| Lockfiles \| none \| [1-9]' diff HEAD~1
+expect "a diff counts what is cleared" 0 '\| Dependencies \| none \| [1-9]' diff HEAD~1
 echo '<<<<<<< HEAD' >>b/package-lock.json
 commit "break b"
 expect "an unreadable lockfile fails" 1 'no packages read from b/package-lock.json' report
@@ -88,6 +88,11 @@ expect "a repo without Dockerfiles has nothing to scan" 0 'Nothing to scan' repo
 printf 'FROM alpine:3.10 AS base\nFROM golang:1 AS build\nFROM base\n' >Dockerfile
 commit "an old base image"
 expect "the runtime base is found through stage names" 0 'Dockerfile: alpine:3\.10 \| [0-9]+ \| [0-9]+' report
+mkdir '| none | 0 |'
+echo 'FROM alpine:3.10' >'| none | 0 |/Dockerfile'
+commit "a file name with table markup"
+expect "a file name cannot add table cells" 0 '^\|  none  0 /Dockerfile: none → alpine:3\.10 \| CVE-' diff HEAD~1
+git rm -rqf '| none | 0 |' && commit "without it"
 expect "an image that does not exist fails" 1 'no-such-image:1 \| scan failed' report ghcr.io/fhenixprotocol/no-such-image:1
 with_stub grype 'exit 0' "an empty grype report fails" 1 'alpine:3\.10 \| scan failed' report
 # shellcheck disable=SC2016 # the stub expands it

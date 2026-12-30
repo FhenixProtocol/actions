@@ -1,6 +1,6 @@
 name: Vulnerability scan
 description: >-
-  Critical and high vulnerabilities in lockfiles and container images, in the run's summary. On a pull
+  Critical and high vulnerabilities in dependencies and container images, in the run's summary. On a pull
   request: only what it adds. Otherwise: everything. Fails only when something cannot be scanned.
   Needs a checkout with fetch-depth 0, and a registry login for private images.
 inputs:
@@ -9,7 +9,7 @@ inputs:
     required: false
     default: ""
   lockfiles:
-    description: "Set to false when the repo already checks its lockfiles"
+    description: "Set to false when the repo already checks its dependencies: lockfiles, manifests and workflow actions"
     required: false
     default: "true"
 runs:

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Prints the critical and high vulnerabilities of a repo's locked dependencies and container images,
-# as Markdown. Run it from the repo's root.
-#   report [image]...   everything on the checked-out commit: lockfiles, the runtime base image of
-#                       each Dockerfile, and the given images
+# Prints the critical and high vulnerabilities of a repo's dependencies and container images, as
+# Markdown. Run it from the repo's root.
+#   report [image]...   everything on the checked-out commit: dependencies (lockfiles, manifests and
+#                       workflow actions), the runtime base image of each Dockerfile, and the
+#                       given images
 #   diff <base commit>  only what the branch adds over the base commit
 # Exit 1 when something cannot be scanned: a failed scan must not read as a clean one.
 #
-# SCAN_LOCKFILES=false skips the lockfiles, for a repo that already checks them.
+# SCAN_LOCKFILES=false skips the dependencies, for a repo that already checks them.
 set -euo pipefail
 
 PARALLEL_SCANS=4
@@ -38,7 +39,7 @@ catalog() {
 }
 
 # scan <source>, a dir:<path> or a registry:<image>: one "severity, id, package, fixed version or -,
-# lockfile or -" line per finding, tab-separated, into its result file. No file when the scan fails.
+# file it is locked in or -" line per finding, tab-separated, into its result file. No file when the scan fails.
 scan() {
   set -o pipefail
   local out source=$1
@@ -81,13 +82,17 @@ has_image() { [[ -n $1 && $1 != scratch ]]; }
 # A base named by a build argument has no known image. It is still passed to the scan, which fails on it.
 is_build_arg() { [[ $1 == *\$* ]]; }
 
+# A pull request names its own files: none may break out of its table cell.
+cell() { tr -d '|<>`' <<<"$1"; }
+
 row() { # row <number> <label> <source>
-  local f
-  if ! f=$(found "$3" 2>/dev/null); then echo "| $1 | $2 | scan failed | | |"; return; fi
-  echo "| $1 | $2 | $(grep '^Critical' <<<"$f" | count_ids) | $(grep '^High' <<<"$f" | count_ids) | $(awk -F'\t' '$4 != "-"' <<<"$f" | count_ids) |"
+  local f label
+  label=$(cell "$2")
+  if ! f=$(found "$3" 2>/dev/null); then echo "| $1 | $label | scan failed | | |"; return; fi
+  echo "| $1 | $label | $(grep '^Critical' <<<"$f" | count_ids) | $(grep '^High' <<<"$f" | count_ids) | $(awk -F'\t' '$4 != "-"' <<<"$f" | count_ids) |"
 }
 
-# findings <source>...: one line per vulnerability, with the lockfiles or the numbers of the rows it is in.
+# findings <source>...: one line per vulnerability, with the files or the numbers of the rows it is in.
 findings() {
   local i=0 source
   for source in "$@"; do
@@ -100,24 +105,25 @@ findings() {
 
 # added_row <label> <old source or empty> <new source>
 added_row() {
-  local before="" after added cleared
+  local before="" after added cleared label
+  label=$(cell "$1")
   scan_all ${2:+"$2"} "$3"
   if ! after=$(found "$3" 2>/dev/null) || { [ -n "$2" ] && ! before=$(found "$2" 2>/dev/null); }; then
-    echo "| $1 | scan failed | |"
+    echo "| $label | scan failed | |"
     return
   fi
   before=$(cut -f2,3,5 <<<"$before" | sort -u)
   after=$(cut -f2,3,5 <<<"$after" | sort -u)
   added=$(comm -13 <(echo "$before") <(echo "$after") | tr '\t' ' ' | sed 's/ -$//' | paste -sd ',' -)
   cleared=$(comm -23 <(echo "$before") <(echo "$after") | grep -c . || true)
-  echo "| $1 | ${added:-none} | $cleared |"
+  echo "| $label | ${added:-none} | $cleared |"
 }
 
 report() {
   local images=("$@") labels=() sources=() files file base i list
   if [ "$SCAN_LOCKFILES" = true ]; then
     files=$(lockfiles_in .)
-    labels+=("Lockfiles$([ -n "$files" ] || echo ' (no Cargo, npm, pnpm or yarn lockfile here)')")
+    labels+=("Dependencies$([ -n "$files" ] || echo ' (no Cargo, npm, pnpm or yarn lockfile here)')")
     sources+=("dir:.")
   fi
   files=$(git ls-files '*Dockerfile*')
@@ -148,7 +154,7 @@ diff_from() {
   echo "|---|---|---|"
   if [ "$SCAN_LOCKFILES" = true ]; then
     git worktree add -q --detach "$tmp/base" "$base"
-    added_row "Lockfiles" "dir:$tmp/base" "dir:."
+    added_row "Dependencies" "dir:$tmp/base" "dir:."
     git worktree remove --force "$tmp/base"
   fi
   files=$(git diff --name-only --diff-filter=d "$base"...HEAD -- '*Dockerfile*')
